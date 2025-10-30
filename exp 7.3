@@ -1,0 +1,242 @@
+// server.js
+// Single-file Real-Time Chat App using Express + Socket.io
+// Run: npm init -y && npm install express socket.io
+// then: node server.js
+// Open: http://localhost:3000
+
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+// Serve the chat HTML at root
+app.get('/', (req, res) => {
+  res.send(htmlPage);
+});
+
+// In-memory user tracking (socket.id -> username)
+const users = new Map();
+
+// Socket.io event handling
+io.on('connection', (socket) => {
+  console.log(`⚡ New connection: ${socket.id}`);
+
+  // When a user sets their name (join)
+  socket.on('join', (username) => {
+    if (typeof username !== 'string' || username.trim() === '') {
+      username = 'Anonymous';
+    }
+    username = username.trim();
+    users.set(socket.id, username);
+
+    // Notify the connecting user
+    socket.emit('system', { msg: `Welcome, ${username}!`, time: Date.now() });
+
+    // Broadcast to others in the room
+    socket.broadcast.emit('system', { msg: `${username} has joined the chat.`, time: Date.now() });
+
+    // Update user list to everyone
+    io.emit('users', Array.from(users.values()));
+  });
+
+  // When a message is sent
+  socket.on('message', (data) => {
+    // data should contain { text }
+    const username = users.get(socket.id) || 'Anonymous';
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    if (!text) return; // ignore empty
+    const payload = {
+      username,
+      text,
+      time: Date.now(),
+    };
+    // Broadcast message to all clients
+    io.emit('message', payload);
+  });
+
+  // When a user disconnects
+  socket.on('disconnect', () => {
+    const username = users.get(socket.id);
+    users.delete(socket.id);
+    if (username) {
+      socket.broadcast.emit('system', { msg: `${username} has left the chat.`, time: Date.now() });
+      io.emit('users', Array.from(users.values()));
+    }
+    console.log(`❌ Disconnected: ${socket.id}`);
+  });
+});
+
+// Start server
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log(`🚀 Chat server running at http://localhost:${PORT}`);
+});
+
+// --------------------------------------------------
+// The client HTML served at "/"
+// Plain JS client uses socket.io client from CDN
+// --------------------------------------------------
+const htmlPage = `
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Real-Time Chat (Socket.io) — Single File Demo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; margin:0; padding:0; background:#f4f7fa; }
+    .container { max-width:900px; margin: 24px auto; padding: 16px; }
+    .card { background:white; border-radius:8px; box-shadow:0 4px 14px rgba(20,20,40,0.08); padding:16px; }
+    h1 { margin:0 0 8px 0; font-size:20px; }
+    .top { display:flex; gap:12px; align-items:center; }
+    .top input[type="text"] { padding:8px; border-radius:6px; border:1px solid #d9e0ea; flex:1; }
+    .top button { padding:8px 12px; border:none; background:#2563eb; color:white; border-radius:6px; cursor:pointer; }
+    .layout { display:grid; grid-template-columns: 2fr 1fr; gap:12px; margin-top:12px; }
+    .messages { height: 60vh; overflow:auto; padding:12px; border-radius:6px; border:1px solid #eef2ff; background:#fcfdff; }
+    .users { height:60vh; overflow:auto; padding:12px; border-radius:6px; border:1px solid #eef2ff; background:#fff; }
+    .msg { margin-bottom:10px; }
+    .msg .meta { font-size:12px; color:#6b7280; }
+    .msg .text { margin:4px 0; padding:8px 12px; display:inline-block; background:#eef2ff; border-radius:6px; }
+    .system { color:#9ca3af; font-style:italic; font-size:13px; margin-bottom:8px; }
+    .composer { display:flex; gap:8px; margin-top:12px; }
+    .composer input[type="text"] { flex:1; padding:10px; border-radius:6px; border:1px solid #e6edf7; }
+    .composer button { padding:10px 14px; border-radius:6px; background:#10b981; color:white; border:none; cursor:pointer; }
+    .small { font-size:12px; color:#6b7280; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>🔊 Real-Time Chat</h1>
+      <div class="top">
+        <input id="nameInput" placeholder="Enter your name (optional)" />
+        <button id="joinBtn">Join Chat</button>
+        <div style="margin-left:auto" class="small">Open multiple windows to test</div>
+      </div>
+
+      <div class="layout">
+        <div>
+          <div class="messages" id="messages"></div>
+
+          <div class="composer">
+            <input id="msgInput" placeholder="Type a message..." disabled />
+            <button id="sendBtn" disabled>Send</button>
+          </div>
+        </div>
+
+        <div>
+          <h3 style="margin-top:0">👥 Users</h3>
+          <div class="users" id="users"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- socket.io client -->
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    (function(){
+      const socket = io();
+
+      const joinBtn = document.getElementById('joinBtn');
+      const nameInput = document.getElementById('nameInput');
+      const messagesDiv = document.getElementById('messages');
+      const msgInput = document.getElementById('msgInput');
+      const sendBtn = document.getElementById('sendBtn');
+      const usersDiv = document.getElementById('users');
+
+      let joined = false;
+
+      function appendSystem(text) {
+        const el = document.createElement('div');
+        el.className = 'system';
+        el.textContent = text;
+        messagesDiv.appendChild(el);
+        messagesDiv.scrollTop = messagesDiv.scrollHeight;
+      }
+
+      function appendMessage({ username, text, time }) {
+        const el = document.createElement('div');
+        el.className = 'msg';
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const date = new Date(time);
+        meta.textContent = \`\${username} • \${date.toLocaleTimeString()}\`;
+        const txt = document.createElement('div');
+        txt.className = 'text';
+        txt.textContent = text;
+        el.appendChild(meta);
+        el.appendChild(txt);
+        messagesDiv.appendChild(el);
+        messagesDiv.scrollTop = messagesDiv.scrollHeight;
+      }
+
+      function renderUsers(list) {
+        usersDiv.innerHTML = '';
+        if (!list || list.length === 0) {
+          usersDiv.textContent = 'No users online';
+          return;
+        }
+        list.forEach(u => {
+          const el = document.createElement('div');
+          el.textContent = u;
+          usersDiv.appendChild(el);
+        });
+      }
+
+      // Events from server
+      socket.on('connect', () => {
+        console.log('connected to server');
+      });
+
+      socket.on('system', (data) => {
+        appendSystem(data.msg);
+      });
+
+      socket.on('message', (payload) => {
+        appendMessage(payload);
+      });
+
+      socket.on('users', (list) => {
+        renderUsers(list);
+      });
+
+      // Join action
+      joinBtn.addEventListener('click', () => {
+        if (joined) return;
+        let name = nameInput.value.trim();
+        if (!name) name = 'Anonymous';
+        socket.emit('join', name);
+        joined = true;
+        nameInput.disabled = true;
+        joinBtn.disabled = true;
+        msgInput.disabled = false;
+        sendBtn.disabled = false;
+        msgInput.focus();
+      });
+
+      // Send message
+      sendBtn.addEventListener('click', sendMessage);
+      msgInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendMessage();
+      });
+
+      function sendMessage() {
+        const txt = msgInput.value.trim();
+        if (!txt) return;
+        socket.emit('message', { text: txt });
+        msgInput.value = '';
+      }
+
+      // When leaving page, disconnect socket
+      window.addEventListener('beforeunload', () => {
+        socket.disconnect();
+      });
+    })();
+  </script>
+</body>
+</html>
+`;
